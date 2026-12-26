@@ -6,6 +6,7 @@ SSD (I/O scheduler, read-ahead, TRIM), GPU (reports hardware ceiling) and
 NET (BBR-ish sysctls). Root actions go through two sudo-whitelisted scripts.
 """
 
+import os
 import subprocess
 import sys
 import threading
@@ -16,8 +17,17 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-APPLY = "/usr/local/lib/cpu-oc/oc-apply.sh"
-REVERT = "/usr/local/lib/cpu-oc/oc-revert.sh"
+def _helper(name):
+    """Cari skrip helper di layout script-installer (/usr/local) atau paket (/usr)."""
+    for base in ("/usr/local/lib/cpu-oc", "/usr/lib/cpu-oc"):
+        path = os.path.join(base, name)
+        if os.path.exists(path):
+            return path
+    return os.path.join("/usr/local/lib/cpu-oc", name)
+
+
+APPLY = _helper("oc-apply.sh")
+REVERT = _helper("oc-revert.sh")
 STATE_FILE = "/run/cpu-oc.state"
 UV_CONF = "/etc/intel-undervolt.conf"
 HW_FILE = "/etc/cpu-oc/hardware.txt"

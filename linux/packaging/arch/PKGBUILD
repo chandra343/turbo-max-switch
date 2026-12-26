@@ -1,6 +1,6 @@
 # Maintainer: chandra343 <https://github.com/chandra343>
 pkgname=turbo-max-switch
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="One-click maximum-performance toggle for CPU, RAM/VM, SSD and network"
 arch=('any')
@@ -30,11 +30,21 @@ package() {
 }
 
 post_install() {
-  cat <<'MSG'
-:: Aktifkan izin sudo & info hardware untuk user Anda:
-   sudo /usr/share/turbo-max-switch/install.sh --no-deps
-   (skrip ini hanya menulis /etc/sudoers.d/50-cpu-oc, hardware.txt, cache desktop)
-MSG
+  # izin sudo terbatas untuk dua skrip (grup wheel = admin di Arch)
+  printf '%s\n' \
+    'Cmnd_Alias TURBOMAX = /usr/lib/cpu-oc/oc-apply.sh, /usr/lib/cpu-oc/oc-revert.sh' \
+    '%wheel ALL=(root) NOPASSWD: TURBOMAX' > /etc/sudoers.d/50-cpu-oc
+  chmod 440 /etc/sudoers.d/50-cpu-oc
+  visudo -c -f /etc/sudoers.d/50-cpu-oc >/dev/null 2>&1 || true
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  echo ":: Turbo MAX Switch terpasang. Jalankan 'turbo-max-gui' atau 'cpu-oc on'."
 }
 
 post_upgrade() { post_install; }
+
+post_remove() {
+  rm -f /etc/sudoers.d/50-cpu-oc
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+}

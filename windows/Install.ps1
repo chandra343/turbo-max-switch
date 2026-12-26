@@ -22,11 +22,14 @@ if (-not (Test-Admin)) {
 }
 
 $src = Join-Path $PSScriptRoot 'TurboMax.ps1'
-if (-not (Test-Path $src)) { throw "TurboMax.ps1 tidak ditemukan di $PSScriptRoot" }
+$core = Join-Path $PSScriptRoot 'TurboMax.Core.ps1'
+if (-not (Test-Path $src))  { throw "TurboMax.ps1 tidak ditemukan di $PSScriptRoot" }
+if (-not (Test-Path $core)) { throw "TurboMax.Core.ps1 tidak ditemukan di $PSScriptRoot" }
 
 $dst = Join-Path $env:ProgramData 'TurboMax'
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 Copy-Item $src (Join-Path $dst 'TurboMax.ps1') -Force
+Copy-Item $core (Join-Path $dst 'TurboMax.Core.ps1') -Force
 Copy-Item (Join-Path $PSScriptRoot 'Uninstall.ps1') (Join-Path $dst 'Uninstall.ps1') -Force
 
 $ws = New-Object -ComObject WScript.Shell

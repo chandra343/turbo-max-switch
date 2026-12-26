@@ -2,8 +2,8 @@
 # build-deb.sh — bikin paket .deb untuk Debian/Ubuntu (jalankan di mesin Debian/Ubuntu)
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
-VER=1.0.0
+ROOT=$(cd "$HERE/../../.." && pwd)
+VER=1.0.1
 ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
