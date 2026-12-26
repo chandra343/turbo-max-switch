@@ -1,0 +1,10 @@
+dist/
+*.deb
+*.pkg.tar.zst
+*.pkg.tar.xz
+src/
+pkg/
+__pycache__/
+*.pyc
+*.log
+.DS_Store

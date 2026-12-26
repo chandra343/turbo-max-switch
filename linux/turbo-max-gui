@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Turbo MAX Switch — one-click maximum-performance toggle.
+
+Covers CPU (turbo/governor/C-states/undervolt), RAM/VM (THP, writeback),
+SSD (I/O scheduler, read-ahead, TRIM), GPU (reports hardware ceiling) and
+NET (BBR-ish sysctls). Root actions go through two sudo-whitelisted scripts.
+"""
+
+import subprocess
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+APPLY = "/usr/local/lib/cpu-oc/oc-apply.sh"
+REVERT = "/usr/local/lib/cpu-oc/oc-revert.sh"
+STATE_FILE = "/run/cpu-oc.state"
+UV_CONF = "/etc/intel-undervolt.conf"
+HW_FILE = "/etc/cpu-oc/hardware.txt"
+
+CSS = b"""
+window { background-color: #0e1116; }
+.title { color: #e8eef7; font-size: 23px; font-weight: 800; letter-spacing: 1px; }
+.subtitle { color: #7d8898; font-size: 12px; }
+.card { background-color: #161c25; border-radius: 16px; border: 1px solid #222c3a; }
+button.bigtoggle {
+  border-radius: 999px; border: 2px solid #2a3646;
+  background-image: none; background-color: #1b2330;
+  color: #8a97a8; min-width: 170px; min-height: 170px;
+  box-shadow: 0 0 0 8px #121821;
+}
+button.bigtoggle:hover { border-color: #3a4a60; }
+button.bigtoggle.on {
+  background-color: #0f3b26; border-color: #2ecc71;
+  box-shadow: 0 0 0 8px #0c2318, 0 0 26px 6px #1f7a4a55;
+}
+button.bigtoggle:disabled { opacity: 0.5; }
+.pill { border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 700; }
+.pill.on   { background-color: #123a26; color: #4ade80; }
+.pill.off  { background-color: #232a34; color: #97a3b2; }
+.pill.busy { background-color: #3a2f12; color: #facc15; }
+.key { color: #6f7b8b; font-size: 11px; }
+.val { color: #dce6f2; font-size: 11px; font-weight: 600; }
+.sec { color: #4ade80; font-size: 11px; font-weight: 800; }
+.note { color: #5c6775; font-size: 10px; }
+"""
+
+
+def read(path, default="?"):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+def read_int(path, default=0):
+    try:
+        return int(read(path, str(default)))
+    except ValueError:
+        return default
+
+
+def current_of(path):
+    txt = read(path, "")
+    if "[" in txt and "]" in txt:
+        return txt.split("[")[1].split("]")[0]
+    return txt
+
+
+def online_cpus():
+    out = []
+    for part in read("/sys/devices/system/cpu/online", "0-3").split(","):
+        if "-" in part:
+            a, b = part.split("-")
+            out.extend(range(int(a), int(b) + 1))
+        elif part.strip():
+            out.append(int(part))
+    return out
+
+
+def profile_state():
+    st = read(STATE_FILE, "")
+    if st in ("on", "off"):
+        return st
+    gov = read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "")
+    if gov == "performance":
+        return "on"
+    return "off" if gov else "unknown"
+
+
+def hardware():
+    txt = read(HW_FILE, "")
+    ram, gpu = "?", "?"
+    for line in txt.splitlines():
+        if line.startswith("RAM="):
+            ram = line[4:].strip()
+        elif line.startswith("GPU="):
+            gpu = line[4:].strip()
+    return ram, gpu
+
+
+def stats():
+    cpus = online_cpus()
+    freqs = [read_int(f"/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_cur_freq") for c in cpus]
+    freqs = [f for f in freqs if f > 0]
+    avg = sum(freqs) / len(freqs) / 1000.0 if freqs else 0.0
+    temp = read_int("/sys/class/thermal/thermal_zone1/temp") / 1000.0
+    gov = read(f"/sys/devices/system/cpu/cpu{cpus[0]}/cpufreq/scaling_governor", "?")
+    turbo = "aktif" if read("/sys/devices/system/cpu/intel_pstate/no_turbo", "0") == "0" else "nonaktif"
+    maxf = read_int(f"/sys/devices/system/cpu/cpu{cpus[0]}/cpufreq/scaling_max_freq") / 1000.0
+
+    thp = current_of("/sys/kernel/mm/transparent_hugepage/enabled")
+    swap = read("/proc/sys/vm/swappiness", "?")
+    mem_gb = read_int("/proc/meminfo") or 0
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    mem_gb = int(line.split()[1]) // 1048576
+                    break
+    except OSError:
+        pass
+
+    sched = current_of("/sys/block/sda/queue/scheduler")
+    ra = read("/sys/block/sda/queue/read_ahead_kb", "?")
+    trim = "aktif" if read("/sys/class/block/sda/queue/rotational", "0") == "0" else "nonaktif"
+    try:
+        trim_ok = subprocess.run(
+            ["systemctl", "is-active", "fstrim.timer"], capture_output=True, text=True, timeout=5
+        ).stdout.strip() == "active"
+    except Exception:  # noqa: BLE001
+        trim_ok = False
+
+    gpu_max = read("/sys/class/drm/card1/gt_max_freq_mhz", "?")
+    gpu_cur = read("/sys/class/drm/card1/gt_cur_freq_mhz", "?")
+    cc = read("/proc/sys/net/ipv4/tcp_congestion_control", "?")
+    fo = read("/proc/sys/net/ipv4/tcp_fastopen", "?")
+
+    uv = {"CPU": "0", "CPU Cache": "0", "GPU": "0"}
+    try:
+        with open(UV_CONF, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("undervolt"):
+                    parts = line.split("'")
+                    if len(parts) >= 2 and parts[1].strip() in uv:
+                        uv[parts[1].strip()] = line.strip().split()[-1]
+    except OSError:
+        pass
+
+    cstate = "C1 only" if profile_state() == "on" else "semua aktif"
+    return dict(
+        avg=avg, temp=temp, gov=gov, turbo=turbo, maxf=maxf, thp=thp, swap=swap,
+        mem_gb=mem_gb, sched=sched, ra=ra, trim=trim_ok, gpu_max=gpu_max,
+        gpu_cur=gpu_cur, cc=cc, fo=fo, uv=uv, cstate=cstate,
+    )
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="id.wely.turbomax")
+        self.win = None
+        self.busy = False
+
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        self.build()
+
+    def build(self):
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        self.win = Gtk.ApplicationWindow(application=self, title="Turbo MAX Switch")
+        self.win.set_default_size(450, 640)
+        self.win.set_icon_name("cpu-oc")
+        self.win.set_resizable(False)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.set_margin_top(18)
+        outer.set_margin_bottom(14)
+        outer.set_margin_start(20)
+        outer.set_margin_end(20)
+        self.win.add(outer)
+
+        t = Gtk.Label(label="⚡ TURBO MAX")
+        t.get_style_context().add_class("title")
+        outer.pack_start(t, False, False, 0)
+
+        ram, gpu = hardware()
+        sub = Gtk.Label(label=f"i5-4310U · {ram} · GPU {gpu}")
+        sub.get_style_context().add_class("subtitle")
+        outer.pack_start(sub, False, False, 0)
+
+        self.btn = Gtk.Button()
+        self.btn.get_style_context().add_class("bigtoggle")
+        self.btn_sym = Gtk.Label(label="OFF")
+        self.btn_sym.set_markup("<span size='36000' weight='800'>OFF</span>")
+        self.btn.add(self.btn_sym)
+        self.btn.connect("clicked", self.on_click)
+        wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        wrap.set_halign(Gtk.Align.CENTER)
+        wrap.pack_start(self.btn, False, False, 0)
+        outer.pack_start(wrap, False, False, 6)
+
+        self.pill = Gtk.Label(label="MEMBACA STATUS…")
+        self.pill.get_style_context().add_class("pill")
+        self.pill.get_style_context().add_class("off")
+        pw = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        pw.set_halign(Gtk.Align.CENTER)
+        pw.pack_start(self.pill, False, False, 0)
+        outer.pack_start(pw, False, False, 0)
+
+        self.spinner = Gtk.Spinner()
+        sw = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        sw.set_halign(Gtk.Align.CENTER)
+        sw.pack_start(self.spinner, False, False, 0)
+        outer.pack_start(sw, False, False, 0)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        card.get_style_context().add_class("card")
+        card.set_border_width(14)
+
+        self.vals = {}
+        rows = [
+            ("CPU", "cpu"), ("RAM", "ram"), ("SSD", "ssd"),
+            ("GPU", "gpu"), ("NET", "net"), ("Turbo", "turbo"),
+            ("Undervolt", "uv"), ("C-state", "cstate"),
+        ]
+        grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+        for i, (label, key) in enumerate(rows):
+            k = Gtk.Label(label=label, xalign=0)
+            k.get_style_context().add_class("sec")
+            v = Gtk.Label(label="—", xalign=1)
+            v.get_style_context().add_class("val")
+            v.set_hexpand(True)
+            v.set_line_wrap(False)
+            grid.attach(k, 0, i, 1, 1)
+            grid.attach(v, 1, i, 1, 1)
+            self.vals[key] = v
+        card.pack_start(grid, True, True, 0)
+        outer.pack_start(card, False, False, 0)
+
+        note = Gtk.Label(
+            label="Plafon hardware: CPU 3.0 GHz (1 thread) / 2.6 GHz all-core · "
+            "RAM DDR3-1600 dual-channel · SSD SATA · iGPU 1100 MHz.",
+            xalign=0.5,
+        )
+        note.get_style_context().add_class("note")
+        note.set_line_wrap(True)
+        note.set_max_width_chars(52)
+        outer.pack_end(note, False, False, 0)
+
+        self.win.connect("destroy", lambda *_: self.quit())
+        self.win.show_all()
+        self.refresh()
+        GLib.timeout_add_seconds(1, self.refresh)
+
+    def refresh(self):
+        try:
+            st = profile_state()
+            s = stats()
+        except Exception as exc:  # noqa: BLE001
+            print("refresh error:", exc, file=sys.stderr)
+            return True
+
+        if not self.busy:
+            on = st == "on"
+            sc = self.btn.get_style_context()
+            (sc.add_class if on else sc.remove_class)("on")
+            self.btn_sym.set_markup(
+                "<span size='36000' weight='800'>%s</span>" % ("ON" if on else "OFF")
+            )
+            psc = self.pill.get_style_context()
+            for c in ("on", "off", "busy"):
+                psc.remove_class(c)
+            psc.add_class("on" if on else "off")
+            self.pill.set_text(
+                "TURBO MAX AKTIF — SEMUA KOMPONEN" if on else "STOK / HEMAT DAYA"
+            )
+
+        self.vals["cpu"].set_text(
+            f"{s['gov']} · {s['avg']:.0f}/{s['maxf']:.0f} MHz · {s['temp']:.0f} °C"
+        )
+        self.vals["ram"].set_text(
+            f"{s['mem_gb']} GB DDR3-1600 dual-ch · THP {s['thp']} · sw {s['swap']}"
+        )
+        self.vals["ssd"].set_text(
+            f"{s['sched']} · RA {s['ra']} KB · TRIM {'on' if s['trim'] else 'off'}"
+        )
+        self.vals["gpu"].set_text(f"{s['gpu_cur']}/{s['gpu_max']} MHz (plafon HW)")
+        self.vals["net"].set_text(f"{s['cc']} · fastopen {s['fo']}")
+        self.vals["turbo"].set_text(s["turbo"])
+        self.vals["uv"].set_text(
+            f"CPU {s['uv']['CPU']} · Cache {s['uv']['CPU Cache']} · GPU {s['uv']['GPU']} mV"
+        )
+        self.vals["cstate"].set_text(s["cstate"])
+        return True
+
+    def on_click(self, _btn):
+        if self.busy:
+            return
+        target_on = profile_state() != "on"
+        self.set_busy(True, target_on)
+        threading.Thread(
+            target=self.run_script,
+            args=(APPLY if target_on else REVERT, target_on),
+            daemon=True,
+        ).start()
+
+    def run_script(self, script, target_on):
+        try:
+            p = subprocess.run(["sudo", "-n", script], capture_output=True, text=True, timeout=120)
+            rc, out, err = p.returncode, p.stdout, p.stderr
+        except subprocess.TimeoutExpired:
+            rc, out, err = 124, "", "Timeout: skrip > 120 detik"
+        except Exception as exc:  # noqa: BLE001
+            rc, out, err = 1, "", str(exc)
+        GLib.idle_add(self.finish, rc, out, err, target_on)
+
+    def set_busy(self, busy, target_on):
+        self.busy = busy
+        self.btn.set_sensitive(not busy)
+        psc = self.pill.get_style_context()
+        for c in ("on", "off", "busy"):
+            psc.remove_class(c)
+        if busy:
+            psc.add_class("busy")
+            self.pill.set_text("MENERAPKAN SEMUA KOMPONEN…")
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+
+    def finish(self, rc, out, err, target_on):
+        self.set_busy(False, target_on)
+        self.refresh()
+        if rc != 0:
+            dlg = Gtk.MessageDialog(
+                transient_for=self.win, modal=True,
+                message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE,
+                text="Gagal menerapkan profil",
+            )
+            dlg.format_secondary_text((err or out or f"exit {rc}").strip()[:1500])
+            dlg.run()
+            dlg.destroy()
+        return False
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--state":
+        print(profile_state())
+        s = stats()
+        print(f"cpu={s['gov']}/{s['avg']:.0f}MHz temp={s['temp']:.0f}C thp={s['thp']} sw={s['swap']} "
+              f"sched={s['sched']} ra={s['ra']} net={s['cc']} gpu={s['gpu_cur']}MHz")
+        return 0
+    return App().run(None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

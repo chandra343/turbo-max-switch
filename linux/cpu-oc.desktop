@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Turbo MAX Switch
+GenericName=CPU Performance Toggle
+Comment=ON/OFF performa maksimum: CPU, RAM, SSD, GPU, NET
+Exec=/usr/local/bin/turbo-max-gui
+Icon=cpu-oc
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=turbo;overclock;performance;ram;ssd;cpu;swap;
+StartupNotify=true
