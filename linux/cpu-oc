@@ -1,9 +1,11 @@
 #!/bin/bash
-# cpu-oc — CLI untuk profil overclock maksimum
+# cpu-oc — CLI untuk profil Turbo MAX
 # Pemakaian: cpu-oc on | off | status
+LIB=/usr/local/lib/cpu-oc
+[ -d "$LIB" ] || LIB=/usr/lib/cpu-oc
 case "${1:-status}" in
-    on|max|enable)  exec sudo -n /usr/local/lib/cpu-oc/oc-apply.sh ;;
-    off|stock|disable) exec sudo -n /usr/local/lib/cpu-oc/oc-revert.sh ;;
+    on|max|enable)  exec sudo -n "$LIB/oc-apply.sh" ;;
+    off|stock|disable) exec sudo -n "$LIB/oc-revert.sh" ;;
     status)
         st=$(cat /run/cpu-oc.state 2>/dev/null || echo "?")
         gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo "?")

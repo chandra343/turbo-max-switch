@@ -1,6 +1,6 @@
 # Maintainer: chandra343 <https://github.com/chandra343>
 pkgname=turbo-max-switch
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="One-click maximum-performance toggle for CPU, RAM/VM, SSD and network"
 arch=('any')

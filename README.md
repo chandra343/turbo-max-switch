@@ -61,7 +61,7 @@ sudo /usr/share/turbo-max-switch/install.sh --no-deps   # aktifkan sudoers + inf
 ```bash
 cd linux/packaging/debian
 ./build-deb.sh
-sudo apt install ../../dist/turbo-max-switch_1.0.1_*.deb
+sudo apt install ../../dist/turbo-max-switch_1.0.2_*.deb
 ```
 
 `postinst` menambahkan aturan sudoers untuk grup `sudo` (tetap hanya 2 skrip).
