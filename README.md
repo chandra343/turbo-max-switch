@@ -88,6 +88,17 @@ cpu-oc status    # governor, clock, suhu, THP, scheduler, NET
 
 GUI: cari **Turbo MAX Switch** di launcher (Linux) atau Start Menu (Windows).
 
+**Shortcut keyboard (Hyprland)** — `SUPER + SHIFT + T` membuka / memfokuskan jendela
+Turbo MAX Switch. Tambahkan ke `~/.config/hypr/hyprland.lua`:
+
+```lua
+hl.bind("SUPER + SHIFT + T", hl.dsp.exec_cmd("turbo-max-gui"))
+```
+
+lalu `hyprctl reload`. Karena `turbo-max-gui` memakai GTK single-instance, menekan
+lagi shortcut saat jendela sudah terbuka hanya memfokuskan jendela yang ada
+(tidak membuat jendela ganda).
+
 ## Keamanan
 
 - Hak root dibatasi lewat `sudoers.d/50-cpu-oc` untuk dua skrip tetap — bukan `NOPASSWD: ALL`.
